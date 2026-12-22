@@ -11,8 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) $error = 'Invalid email.';
     elseif (strlen($pass) < 8) $error = 'Password must be at least 8 characters.';
     else {
-        $count = (int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
-        $isAdmin = ($count === 0 || ($CONFIG['admin_username'] !== '' && $username === $CONFIG['admin_username'])) ? 1 : 0;
+        $isAdmin = 0; // Normal users are never admin. Admin uses the secret page + admin password.
         try {
             $st = $pdo->prepare('INSERT INTO users (username, email, password_hash, is_admin) VALUES (?, ?, ?, ?)');
             $st->execute([$username, $email, password_hash($pass, PASSWORD_DEFAULT), $isAdmin]);

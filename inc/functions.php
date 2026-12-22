@@ -24,10 +24,7 @@ function require_login() {
     if (!$u) { header('Location: login.php'); exit; }
     return $u;
 }
-function is_admin($u) {
-    global $CONFIG;
-    return $u && (!empty($u['is_admin']) || ($CONFIG['admin_username'] !== '' && $u['username'] === $CONFIG['admin_username']));
-}
+function is_admin($u) { return false; } // Admin is separate: secret page + admin password only.
 function setting($key, $default) {
     global $pdo;
     $st = $pdo->prepare('SELECT value FROM settings WHERE name = ?');
@@ -67,12 +64,52 @@ function header_html($title, $user = null) {
     echo '<title>' . e($title) . ' · ' . e($CONFIG['site_name']) . '</title><link rel="stylesheet" href="assets/style.css"></head><body>';
     echo '<header class="top"><a class="logo" href="index.php">' . e($CONFIG['site_name']) . '</a>';
     if ($user) {
-        echo '<nav><a href="index.php">Feed</a><a href="search.php">Search</a><a href="earn_ads.php">Earn</a><a href="tasks.php">Tasks</a><a href="wallet.php">🪙 ' . (int)$user['tokens'] . '</a><a href="profile.php?u=' . e($user['username']) . '">Profile</a>';
-        if (is_admin($user)) echo '<a href="admin.php">Admin</a>';
+        echo '<nav><a href="index.php">Dashboard</a><a href="buy.php">Buy Tokens</a><a href="tasks.php">Tasks</a><a href="earn_ads.php">Earn</a><a href="wallet.php">🪙 ' . (int)$user['tokens'] . '</a>';
         echo '<a href="logout.php">Logout</a></nav>';
     }
     echo '</header><main>';
     if (!empty($_SESSION['flash'])) { echo '<p class="flash">' . e($_SESSION['flash']) . '</p>'; unset($_SESSION['flash']); }
 }
-function footer_html() { echo '</main><footer>TokenGram — tokens are for use inside this site only.</footer></body></html>'; }
+function footer_html() {
+    global $CONFIG;
+    $adminPath = trim($CONFIG['admin_path'] ?? '');
+    echo '</main><footer>TokenGram — tokens are for use inside this site only.';
+    if ($adminPath !== '') echo ' <a href="' . e($adminPath) . '">Terms and Conditions</a>';
+    else echo ' Terms and Conditions';
+    echo '</footer></body></html>';
+}
+function views_per_token() { return max(1, (int)setting('views_per_token', 2)); }
 function flash_redirect($msg, $url) { $_SESSION['flash'] = $msg; header('Location: ' . $url); exit; }
+
+function status_badge($status) {
+    $label = ucfirst($status);
+    return '<span class="badge badge-' . e($status) . '">' . e($label) . '</span>';
+}
+function site_base_url() {
+    global $CONFIG;
+    if (!empty($CONFIG['site_url'])) return rtrim($CONFIG['site_url'], '/') . '/';
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $dir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/\\');
+    return $scheme . '://' . $host . $dir . '/';
+}
+function admin_whatsapp_link($username, $url) {
+    global $CONFIG;
+    $num = preg_replace('/\D+/', '', $CONFIG['admin_whatsapp'] ?? '');
+    if ($num === '') return '';
+    $msg = 'New TokenGram submission from ' . $username . ': ' . $url;
+    return 'https://wa.me/' . $num . '?text=' . rawurlencode($msg);
+}
+function notify_admin_submission($username, $url, $note = '', $tokensSpent = 0, $viewsPromised = 0) {
+    global $CONFIG;
+    $to = trim($CONFIG['admin_email'] ?? '');
+    if ($to === '' || !filter_var($to, FILTER_VALIDATE_EMAIL)) return false;
+    $subject = 'New TokenGram submission from ' . $username;
+    $body = "A new URL was submitted on TokenGram and is Pending.\n\n"
+        . "User: $username\nURL: $url\nTokens spent: $tokensSpent\nViews to deliver: $viewsPromised\n"
+        . ($note !== '' ? "Note: $note\n" : '')
+        . "\nReview it in the admin dashboard:\n" . site_base_url() . " (tap Terms and Conditions in the footer)\n";
+    $from = 'no-reply@' . preg_replace('/^www\./', '', $_SERVER['HTTP_HOST'] ?? 'localhost');
+    // InfinityFree mail may be limited/disabled; fail silently — dashboard is source of truth.
+    return @mail($to, $subject, $body, 'From: ' . $from);
+}

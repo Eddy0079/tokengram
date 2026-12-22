@@ -11,7 +11,13 @@ $sql = [
 "CREATE TABLE IF NOT EXISTS task_claims (task_id INT NOT NULL, user_id INT NOT NULL, claimed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (task_id, user_id), FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 "CREATE TABLE IF NOT EXISTS ad_claims (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, claimed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 "CREATE TABLE IF NOT EXISTS settings (name VARCHAR(50) PRIMARY KEY, value VARCHAR(100) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
-"INSERT IGNORE INTO settings (name, value) VALUES ('ad_reward','5'),('ad_daily_cap','20'),('ad_cooldown_sec','60'),('welcome_bonus','50')",
+"CREATE TABLE IF NOT EXISTS submissions (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, url VARCHAR(500) NOT NULL, note VARCHAR(300) DEFAULT '', status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending', tokens_spent INT NOT NULL DEFAULT 0, views_promised INT NOT NULL DEFAULT 0, boosted_views INT NOT NULL DEFAULT 0, boosted_tokens INT NOT NULL DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, reviewed_at TIMESTAMP NULL DEFAULT NULL, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+"CREATE TABLE IF NOT EXISTS purchases (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, package_id INT NULL, tokens INT NOT NULL, price_inr INT NOT NULL, utr VARCHAR(40) NOT NULL UNIQUE, status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, reviewed_at TIMESTAMP NULL DEFAULT NULL, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+"CREATE TABLE IF NOT EXISTS token_packages (id INT AUTO_INCREMENT PRIMARY KEY, tokens INT NOT NULL, price_inr INT NOT NULL, active TINYINT NOT NULL DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+"INSERT IGNORE INTO settings (name, value) VALUES ('ad_reward','5'),('ad_daily_cap','20'),('ad_cooldown_sec','60'),('welcome_bonus','50'),('views_per_token','2'),('upi_id','')",
 ];
 foreach ($sql as $q) $pdo->exec($q);
-echo '<h1>Installed ✅</h1><p>Tables created. <strong>Now delete install.php</strong> from the server, then <a href="signup.php">sign up</a> — the first registered user becomes admin.</p>';
+if ((int)$pdo->query('SELECT COUNT(*) FROM token_packages')->fetchColumn() === 0) {
+    $pdo->exec("INSERT INTO token_packages (tokens, price_inr) VALUES (100,49),(500,199),(1000,349)");
+}
+echo '<h1>Installed ✅</h1><p>Tables created. <strong>Now delete install.php</strong> from the server, then <a href="signup.php">sign up</a> — normal users are never admin — admin is the secret page linked from the footer Terms and Conditions link (set admin_path in config.php, first visit sets the admin password).</p>';

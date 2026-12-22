@@ -1,72 +1,75 @@
 <?php
 require __DIR__ . '/inc/functions.php';
 $user = require_login();
+$rate = views_per_token();
 
-// Actions: like / comment / follow
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
-    $action = $_POST['action'] ?? '';
-    if ($action === 'like') {
-        $pid = (int)$_POST['post_id'];
-        $st = $pdo->prepare('SELECT COUNT(*) FROM likes WHERE post_id=? AND user_id=?');
-        $st->execute([$pid, $user['id']]);
-        if ($st->fetchColumn()) { $pdo->prepare('DELETE FROM likes WHERE post_id=? AND user_id=?')->execute([$pid, $user['id']]); }
-        else { $pdo->prepare('INSERT IGNORE INTO likes (post_id,user_id) VALUES (?,?)')->execute([$pid, $user['id']]); }
-    } elseif ($action === 'comment') {
-        $body = trim($_POST['body'] ?? '');
-        if ($body !== '') $pdo->prepare('INSERT INTO comments (post_id,user_id,body) VALUES (?,?,?)')->execute([(int)$_POST['post_id'], $user['id'], mb_substr($body, 0, 500)]);
-    } elseif ($action === 'follow') {
-        $target = (int)$_POST['user_id'];
-        if ($target !== (int)$user['id']) {
-            $st = $pdo->prepare('SELECT COUNT(*) FROM follows WHERE follower_id=? AND following_id=?');
-            $st->execute([$user['id'], $target]);
-            if ($st->fetchColumn()) $pdo->prepare('DELETE FROM follows WHERE follower_id=? AND following_id=?')->execute([$user['id'], $target]);
-            else $pdo->prepare('INSERT IGNORE INTO follows (follower_id,following_id) VALUES (?,?)')->execute([$user['id'], $target]);
-        }
+    $url = trim($_POST['url'] ?? '');
+    $note = mb_substr(trim($_POST['note'] ?? ''), 0, 300);
+    $spend = (int)($_POST['tokens_spent'] ?? 0);
+    if (!preg_match('#^https?://#i', $url) || !filter_var($url, FILTER_VALIDATE_URL) || strlen($url) > 500) {
+        flash_redirect('Please enter a valid URL starting with http:// or https://', 'index.php');
     }
-    header('Location: index.php'); exit;
+    if ($spend < 1) flash_redirect('Choose at least 1 token to spend. Buy tokens or do tasks to earn.', 'index.php');
+    $st = $pdo->prepare("SELECT COUNT(*) FROM submissions WHERE user_id=? AND url=? AND status='pending'");
+    $st->execute([$user['id'], $url]);
+    if ($st->fetchColumn()) flash_redirect('You already submitted this URL — it is Pending.', 'index.php');
+    $views = $spend * $rate;
+    $pdo->beginTransaction();
+    try {
+        $upd = $pdo->prepare('UPDATE users SET tokens = tokens - ? WHERE id=? AND tokens >= ?');
+        $upd->execute([$spend, $user['id'], $spend]);
+        if ($upd->rowCount() === 0) { $pdo->rollBack(); flash_redirect('Not enough tokens. Buy tokens or do tasks to earn more.', 'buy.php'); }
+        $pdo->prepare('INSERT INTO submissions (user_id, url, note, tokens_spent, views_promised) VALUES (?,?,?,?,?)')
+            ->execute([$user['id'], $url, $note, $spend, $views]);
+        $pdo->prepare('INSERT INTO transactions (user_id, amount, type, description) VALUES (?, ?, ?, ?)')
+            ->execute([$user['id'], -$spend, 'submission', 'Submit URL (' . $views . ' views promised)']);
+        $pdo->commit();
+    } catch (Throwable $ex) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $ex; }
+    notify_admin_submission($user['username'], $url, $note, $spend, $views);
+    $_SESSION['last_submission_url'] = $url;
+    flash_redirect('Submitted! Status: Pending. ' . $views . ' views promised for ' . $spend . ' tokens.', 'index.php');
 }
 
-header_html('Feed', $user);
-echo '<div class="card"><h2>New post</h2><form method="post" action="post_create.php" enctype="multipart/form-data">' . csrf_field();
-echo '<label>Photo<input type="file" name="image" accept="image/*" required></label>';
-echo '<label>Caption<input name="caption" maxlength="500"></label><button>Post</button></form></div>';
+header_html('Dashboard', $user);
+echo '<div class="card"><h1>Hi, ' . e($user['username']) . '</h1>';
+echo '<p>Token balance: <strong>🪙 ' . (int)$user['tokens'] . ' tokens</strong></p>';
+echo '<p><a class="btn" href="buy.php">Buy tokens</a> <a class="btn" href="tasks.php">Do tasks to earn</a> <a class="btn" href="earn_ads.php">Watch ads</a> <a class="btn" href="wallet.php">Wallet</a></p></div>';
 
-$st = $pdo->prepare(
- 'SELECT p.*, u.username, u.avatar,
-   (SELECT COUNT(*) FROM likes WHERE post_id=p.id) AS like_count,
-   (SELECT COUNT(*) FROM likes WHERE post_id=p.id AND user_id=?) AS liked,
-   (SELECT COUNT(*) FROM follows WHERE follower_id=? AND following_id=p.user_id) AS following
-  FROM posts p JOIN users u ON u.id=p.user_id
-  ORDER BY (p.boost_remaining > 0) DESC, p.created_at DESC LIMIT 50');
-$st->execute([$user['id'], $user['id']]);
-$posts = $st->fetchAll();
-
-$_SESSION['viewed'] = $_SESSION['viewed'] ?? [];
-foreach ($posts as $p) {
-    // Count a view once per session for other people's posts; consume boost.
-    if ((int)$p['user_id'] !== (int)$user['id'] && empty($_SESSION['viewed'][$p['id']])) {
-        $_SESSION['viewed'][$p['id']] = 1;
-        $pdo->prepare('UPDATE posts SET views = views + 1, boost_remaining = GREATEST(boost_remaining - 1, 0) WHERE id=?')->execute([$p['id']]);
-        $p['views']++;
+echo '<div class="card"><h2>Submit your URL</h2>';
+echo '<p class="muted">Paste your Instagram post/reel link (or any URL), choose how many tokens to spend, and submit. It shows as <strong>Pending</strong> until the admin approves. Rate: <strong>1 token = ' . $rate . ' views</strong>.</p>';
+echo '<form method="post">' . csrf_field();
+echo '<label>URL<input name="url" type="url" placeholder="https://www.instagram.com/reel/…" required maxlength="500"></label>';
+echo '<label>Note (optional)<input name="note" maxlength="300"></label>';
+$bal = (int)$user['tokens'];
+echo '<label>Tokens to spend (balance: ' . $bal . ')<input id="spendNum" name="tokens_spent" type="number" min="1" max="' . max(1,$bal) . '" value="' . min(10, max(1,$bal)) . '" required></label>';
+echo '<input id="spendRange" type="range" min="1" max="' . max(1,$bal) . '" value="' . min(10, max(1,$bal)) . '">';
+echo '<p><strong id="viewsOut"></strong></p>';
+echo '<button ' . ($bal < 1 ? 'disabled' : '') . '>Submit URL</button></form>';
+if ($bal < 1) echo '<p class="muted">You need tokens first — <a href="buy.php">buy tokens</a> or <a href="tasks.php">do tasks</a>.</p>';
+echo '<script>var rate=' . $rate . ',n=document.getElementById("spendNum"),r=document.getElementById("spendRange"),o=document.getElementById("viewsOut");'
+   . 'function upd(v){v=Math.max(1,parseInt(v)||1);n.value=v;r.value=v;o.textContent="You get "+(v*rate)+" views for "+v+" tokens";}'
+   . 'n.addEventListener("input",function(){upd(n.value)});r.addEventListener("input",function(){upd(r.value)});upd(n.value);</script>';
+if (!empty($_SESSION['last_submission_url'])) {
+    $wa = admin_whatsapp_link($user['username'], $_SESSION['last_submission_url']);
+    if ($wa !== '') {
+        echo '<p><a class="btn whatsapp" target="_blank" rel="noopener" href="' . e($wa) . '">Notify admin on WhatsApp</a></p>';
     }
-    echo '<article class="card post">';
-    echo '<div class="post-head"><img class="avatar" src="' . e(avatar_url($p)) . '" alt="">';
-    echo '<a href="profile.php?u=' . e($p['username']) . '"><strong>' . e($p['username']) . '</strong></a>';
-    if ($p['boost_remaining'] > 0) echo ' <span class="badge">Boosted</span>';
-    if ((int)$p['user_id'] !== (int)$user['id']) {
-        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="action" value="follow"><input type="hidden" name="user_id" value="' . (int)$p['user_id'] . '"><button class="small">' . ($p['following'] ? 'Unfollow' : 'Follow') . '</button></form>';
-    }
-    echo '</div>';
-    echo '<img class="post-img" src="' . e($p['image']) . '" alt="">';
-    echo '<p>' . e($p['caption']) . '</p><p class="muted">👁 ' . (int)$p['views'] . ' views · ❤ ' . (int)$p['like_count'] . ' likes</p>';
-    echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="action" value="like"><input type="hidden" name="post_id" value="' . (int)$p['id'] . '"><button class="small">' . ($p['liked'] ? '❤ Liked' : '🤍 Like') . '</button></form>';
-    if ((int)$p['user_id'] === (int)$user['id']) echo ' <a class="btn small" href="boost.php?post=' . (int)$p['id'] . '">Boost with tokens</a>';
-    $cs = $pdo->prepare('SELECT c.body, u.username FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=? ORDER BY c.created_at ASC LIMIT 20');
-    $cs->execute([$p['id']]);
-    foreach ($cs->fetchAll() as $c) echo '<p class="comment"><strong>' . e($c['username']) . '</strong> ' . e($c['body']) . '</p>';
-    echo '<form method="post" class="comment-form">' . csrf_field() . '<input type="hidden" name="action" value="comment"><input type="hidden" name="post_id" value="' . (int)$p['id'] . '"><input name="body" placeholder="Add a comment…" maxlength="500" required><button class="small">Comment</button></form>';
-    echo '</article>';
+    unset($_SESSION['last_submission_url']);
 }
-if (!$posts) echo '<p class="card">No posts yet. Post the first photo!</p>';
+echo '</div>';
+
+echo '<div class="card"><h2>My submissions</h2>';
+$st = $pdo->prepare('SELECT * FROM submissions WHERE user_id=? ORDER BY created_at DESC LIMIT 100');
+$st->execute([$user['id']]);
+$subs = $st->fetchAll();
+if (!$subs) echo '<p class="muted">No submissions yet.</p>';
+foreach ($subs as $s) {
+    echo '<p>' . status_badge($s['status']) . ' <a target="_blank" rel="noopener" href="' . e($s['url']) . '">' . e($s['url']) . '</a>';
+    echo '<br><span class="muted">' . (int)$s['tokens_spent'] . ' tokens spent · ' . (int)$s['views_promised'] . ' views promised · ' . e($s['created_at']) . '</span>';
+    if (!empty($s['note'])) echo '<br><span class="muted">' . e($s['note']) . '</span>';
+    echo '</p>';
+}
+echo '</div>';
 footer_html();
