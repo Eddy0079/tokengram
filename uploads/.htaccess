@@ -1,0 +1,5 @@
+php_admin_flag engine off
+<FilesMatch "\.(php|phtml|php\d|cgi|pl|asp|aspx|shtml)$">
+  Require all denied
+</FilesMatch>
+Options -ExecCGI
